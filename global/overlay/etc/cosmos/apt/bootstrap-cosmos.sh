@@ -27,19 +27,18 @@ export LANG='en_US.UTF-8'
 
 export DEBIAN_FRONTEND='noninteractive'
 
-apt-get -y update
-apt-get -y upgrade
-for pkg in rsync git git-core wget gpg jq; do
-	# script is running with "set -e", use "|| true" to allow packages to not
-	# exist without stopping the script
-	apt-get -y install $pkg || true
-done
-cosmos_deb=$(find ./ -maxdepth 1 -name 'cosmos_*.deb' | sort -V | tail -1)
-dpkg -i "$cosmos_deb"
+# Set the short name as the kernel hostname (what platform.node(), e.g. the
+# fleetlock lock ID, reads) and in /etc/hostname, so it is the same before and
+# after a reboot. The FQDN is provided by /etc/hosts (see below), which is what
+# `hostname -f` uses.
+short=$(echo "${cmd_hostname}" | awk -F. '{print $1}')
+hostname "$short"
+echo "$short" >/etc/hostname
 
-if [[ ! -d /var/cache/cosmos/repo ]]; then
-	cosmos clone "$cmd_repo"
-fi
+apt-get -y update
+# jq is needed below to find the host address. The hostname and /etc/hosts are
+# set before the slow upgrade so the host has its FQDN as early as possible.
+apt-get -y install jq || true
 
 # If this cloud-config is set, it will interfere with our changes to /etc/hosts
 # The configuration seems to move around between cloud-config versions
@@ -67,8 +66,6 @@ elif [[ "${vendor}" = "Debian" ]]; then
 	min_version=11
 fi
 
-hostname "$cmd_hostname"
-short=$(echo "${cmd_hostname}" | awk -F. '{print $1}')
 # Only change behavior on modern OS where `ip -j` outputs a json predictuble
 # enought to work with.
 #
@@ -79,6 +76,19 @@ if dpkg --compare-versions "${version}" "ge" "${min_version}"; then
 	host_ip=$(ip -j address show "$(ip -j route show default | jq -r '.[0].dev')" | jq -r .[0].addr_info[0].local)
 fi
 echo "${host_ip} ${cmd_hostname} ${short}" >>/etc/hosts
+
+apt-get -y upgrade
+for pkg in rsync git git-core wget gpg jq; do
+	# script is running with "set -e", use "|| true" to allow packages to not
+	# exist without stopping the script
+	apt-get -y install $pkg || true
+done
+cosmos_deb=$(find ./ -maxdepth 1 -name 'cosmos_*.deb' | sort -V | tail -1)
+dpkg -i "$cosmos_deb"
+
+if [[ ! -d /var/cache/cosmos/repo ]]; then
+	cosmos clone "$cmd_repo"
+fi
 
 # Set up cosmos models. They are in the order of most significant first, so we want
 # <host> <group (if it exists)> <global>
