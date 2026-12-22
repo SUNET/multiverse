@@ -117,6 +117,51 @@ A server can get extra Openstack volumes (on top of its boot volume) by listing 
 * Maestro never deletes these volumes, so the data survives if the instance is rebuilt. Remove them manually in Openstack when no longer needed.
 * Changing `size` of an existing volume is not handled by Maestro.
 
+# Network ports
+
+Each server in `servers.yml` is attached to `network` through one of two kinds of port, chosen with `independent_port`:
+
+```
+    independent_port: false  # optional, default true
+```
+
+* `true` (default): Maestro creates a port named after the host and boots the instance on it. The security groups are set on the port, and every run of `servers.yml` updates them, so adding or removing a group in `servers.yml` reaches the running instance. The port is a separate Openstack object and outlives the instance.
+* `false`: Nova creates the port at boot and the security groups are passed to the instance. Maestro creates no port.
+`independent_port` records how an instance was built. Changing it on an existing server does not move its port: setting it to `false` leaves the existing named port in place, and setting it to `true` creates an unattached named port that holds an address. To switch an existing server, rebuild it.
+
+# Overlays
+
+An overlay is a directory in the ops repo that holds files and manifests shared by several hosts. A host's cosmos configuration (`COSMOS_REPO_MODELS` in `/etc/cosmos/cosmos.conf`) is built at bootstrap from, in order:
+
+1. the host's own directory, `<fqdn>/`
+2. each overlay, `<overlay>/`
+3. `global/`
+
+Overlays that have no directory in the ops repo are ignored.
+
+Select overlays per server with `additional_overlays` in `servers.yml`:
+
+```
+    additional_overlays:
+      - example-common
+      - example-monitoring
+```
+
+Maestro passes the list as the fourth argument of `bootstrap-cosmos.sh`.
+
+Without `additional_overlays` the host gets one overlay, `<prefix>-common`, where `<prefix>` is the part of the host name before the first `-`. `my-cool-example-server1.sunet.se` gets `my-common`. Setting `additional_overlays` replaces this default, so list `<prefix>-common` too if the host still needs it.
+
+To create a custom overlay:
+
+* Create the directory in the ops repo, with the same layout as an existing host directory:
+  ```
+  mkdir example-monitoring
+  ```
+* Commit it and tag the ops repo as usual. Cosmos reads the repo at the tag in `cosmos.conf`, so an overlay missing from that tag is skipped.
+* Add its name to `additional_overlays` and run `servers.yml`.
+
+Overlays are read only when the instance is bootstrapped. For an existing server, edit `COSMOS_REPO_MODELS` in `/etc/cosmos/cosmos.conf` on the host.
+
 # Integration with knotctl
 
 If a user has `knotctl` installed and configured and `knotctl user` returns the zone as the fqdn for the new server `knotctl` will automatically add the newly created host to DNS. If the host already exist in DNS the fqdn will not be updated. This behavior might change in the future if knotctl get the sync improved.
