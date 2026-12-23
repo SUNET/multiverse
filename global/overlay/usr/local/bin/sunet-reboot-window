@@ -1,0 +1,76 @@
+#!/bin/bash
+# Print "START END" (epoch seconds) of the first automatic reboot window that ends after EPOCH
+# (default: now), as configured in /etc/cosmos-automatic-reboot.
+# Documentation for the config options:
+# https://github.com/SUNET/multiverse/blob/main/docs/999reboot.mkd
+
+set -eo pipefail
+# shellcheck source=/dev/null
+source /etc/cosmos-automatic-reboot
+REBOOT_START=${REBOOT_START:-04:00}
+REBOOT_END=${REBOOT_END:-05:00}
+REBOOT_CYCLE=$((10#${REBOOT_CYCLE:-0}))
+REBOOT_CYCLE_DAY_CMD=${REBOOT_CYCLE_DAY_CMD:-'hostname -s | grep -o "[0-9]" | head -1'}
+REBOOT_CYCLE_DAY=${REBOOT_CYCLE_DAY:-$(eval "$REBOOT_CYCLE_DAY_CMD" || true)}
+export TZ
+
+after=${1:-$(date +%s)}
+
+if [[ -n $REBOOT_DAYS_OF_WEEK && ! $REBOOT_DAYS_OF_WEEK =~ ^[1-7](,[1-7])*$ ]]; then
+	echo "ERROR - REBOOT_DAYS_OF_WEEK is defined, but not a comma-separated list of weekday numbers" >&2
+	exit 1
+fi
+
+if [[ ! $REBOOT_CYCLE =~ ^[0-9]+$ ]]; then
+	echo "ERROR - REBOOT_CYCLE must be a positive number" >&2
+	exit 1
+fi
+
+if [[ -z $REBOOT_DAYS_OF_WEEK ]] && ((REBOOT_CYCLE > 0)) && [[ ! $REBOOT_CYCLE_DAY =~ ^[0-9]+$ ]]; then
+	echo "ERROR - REBOOT_CYCLE_DAY is not a positive number. The reason could be REBOOT_CYCLE_DAY_CMD or no digit in hostname" >&2
+	exit 1
+fi
+
+if [[ -n $ALLOW_REBOOT_AT ]]; then
+	REBOOT_START=$(printf '%02d:00' $((10#$ALLOW_REBOOT_AT)))
+	REBOOT_END=$(printf '%02d:00' $(((10#$ALLOW_REBOOT_AT + 1) % 24)))
+fi
+
+if [[ $REBOOT_ANYTIME == true ]]; then
+	REBOOT_START=00:00
+	REBOOT_END=00:00 # equal times make a full 24 h window
+fi
+
+seconds_per_day=86400
+
+# Reduce every reboot day config to: reboot when (days since epoch) % cycle_length is in reboot_days_in_cycle
+cycle_length=1
+reboot_days_in_cycle=(0)
+if [[ -n $REBOOT_DAYS_OF_WEEK ]]; then
+	cycle_length=7
+	reboot_days_in_cycle=()
+	for d in ${REBOOT_DAYS_OF_WEEK//,/ }; do
+		reboot_days_in_cycle+=($(((d + 3) % 7))) # epoch day 0 was a Thursday ("date %u" = 4)
+	done
+elif ((REBOOT_CYCLE > 0)); then
+	cycle_length=$REBOOT_CYCLE
+	reboot_days_in_cycle=($((10#$REBOOT_CYCLE_DAY % cycle_length)))
+fi
+
+# Find the first window that has not ended yet, starting from the day before so that
+# a window crossing midnight is still found after 00:00. "date -d" parses times in $TZ.
+after_day=$(date -d "@$after" +%F)
+for days_ahead in $(seq -1 "$cycle_length"); do
+	candidate_day=$(date -d "$after_day $days_ahead days" +%F)
+	candidate_day_number=$(($(date -d "$candidate_day UTC" +%s) / seconds_per_day))
+	day_in_cycle=$((candidate_day_number % cycle_length))
+	[[ " ${reboot_days_in_cycle[*]} " == *" $day_in_cycle "* ]] || continue
+
+	window_start=$(date -d "$candidate_day $REBOOT_START" +%s)
+	window_end=$(date -d "$candidate_day $REBOOT_END" +%s)
+	((window_end <= window_start)) && window_end=$(date -d "$(date -d "$candidate_day 1 day" +%F) $REBOOT_END" +%s)
+
+	((after < window_end)) && break
+done
+
+echo "$window_start $window_end"
